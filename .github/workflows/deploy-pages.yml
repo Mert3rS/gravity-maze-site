@@ -13,6 +13,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Ensure browser icon format converter
+        run: |
+          if ! command -v magick >/dev/null && ! command -v convert >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
       - name: Prepare and validate website
         run: |
           python3 - <<'PY'
@@ -33,6 +39,20 @@ jobs:
               z.extractall(out)
           assert (out/'index.html').is_file()
           (out/'.nojekyll').touch()
+          import base64, hashlib, shutil, subprocess, json
+          logo_bytes=base64.b64decode(pathlib.Path('brand/gravity-maze-logo.webp.b64').read_text())
+          assert hashlib.sha256(logo_bytes).hexdigest()=='30ac3ccf15a13cd1997552956f7508ff162a6106640a3347e3ed814f8e0bf5fe', 'Logo bytes differ from approved attachment'
+          logo=out/'media/brand/official-logo.webp'
+          logo.parent.mkdir(parents=True,exist_ok=True)
+          logo.write_bytes(logo_bytes)
+          converter=shutil.which('magick') or shutil.which('convert')
+          assert converter, 'ImageMagick is required to create browser-compatible icons'
+          variants={'favicon-32.png':32,'favicon.ico':32,'apple-touch-icon.png':180,'icon-192.png':192,'icon-512.png':512,'media/brand/app-icon-192.webp':192,'media/brand/app-icon-384.webp':384,'og/official-logo.png':512}
+          for name,size in variants.items():
+              dest=out/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              subprocess.run([converter,str(logo),'-resize',f'{size}x{size}',str(dest)],check=True)
+          print('Verified original logo and generated browser icons')
           def prefix(p):
               if p == base or p.startswith(base+'/'): return p
               return base + (p if p.startswith('/') else '/'+p)
@@ -53,6 +73,24 @@ jobs:
                   s=re.sub(r'((?:href|src|poster|action|data-src|data-poster)\s*=\s*["\'])(/(?!/)[^"\']*)',lambda m:m[1]+prefix(m[2]),s,flags=re.I)
                   s=re.sub(r'(?<!/gravity-maze-site)/media/',base+'/media/',s)
                   s=re.sub(r'<(?:link|meta)\b[^>]*>',metadata,s,flags=re.I)
+                  def new_mark(m):
+                      tag=m[0]
+                      w=re.search(r'\bwidth=["\'](\d+)["\']',tag)
+                      size=w.group(1) if w else '36'
+                      return f'<img class="logomark" src="{base}/media/brand/official-logo.webp" width="{size}" height="{size}" alt="" aria-hidden="true" style="object-fit:contain;display:block;flex:none">'
+                  s=re.sub(r'<svg\b[^>]*class=["\'][^"\']*\blogomark\b[^"\']*["\'][^>]*>.*?</svg>',new_mark,s,flags=re.I|re.S)
+                  def brand_meta(m):
+                      tag=m[0]
+                      if re.search(r'rel=["\']icon["\']',tag,re.I) and 'favicon.svg' in tag:
+                          return tag.replace('favicon.svg','favicon-32.png').replace('image/svg+xml','image/png')
+                      if re.search(r'(?:property|name)=["\'](?:og:image|twitter:image)["\']',tag,re.I):
+                          return re.sub(r'content=["\'][^"\']*["\']',f'content="{origin}{base}/og/official-logo.png"',tag,flags=re.I)
+                      if re.search(r'property=["\']og:image:(?:width|height)["\']',tag,re.I):
+                          return re.sub(r'content=["\'][^"\']*["\']','content="512"',tag,flags=re.I)
+                      if re.search(r'property=["\']og:image:alt["\']',tag,re.I):
+                          return re.sub(r'content=["\'][^"\']*["\']','content="Gravity Maze"',tag,flags=re.I)
+                      return tag
+                  s=re.sub(r'<(?:link|meta)\b[^>]*>',brand_meta,s,flags=re.I)
                   p.write_text(s,encoding='utf-8')
               elif p.suffix in ('.css','.js'):
                   s=p.read_text(encoding='utf-8')
@@ -63,6 +101,16 @@ jobs:
                   s=p.read_text(encoding='utf-8')
                   s=re.sub(r'(<loc>)(https?://[^<]+)',lambda m:m[1]+absolute(m[2]),s)
                   p.write_text(s,encoding='utf-8')
+          manifest=out/'site.webmanifest'
+          if manifest.exists():
+              data=json.loads(manifest.read_text(encoding='utf-8'))
+              for key in ('start_url','scope','id'):
+                  if isinstance(data.get(key),str) and data[key].startswith('/'):
+                      data[key]=prefix(data[key])
+              for icon in data.get('icons',[]):
+                  if isinstance(icon.get('src'),str) and icon['src'].startswith('/'):
+                      icon['src']=prefix(icon['src'])
+              manifest.write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
           robots=out/'robots.txt'
           if robots.exists():
               s=robots.read_text(encoding='utf-8')
