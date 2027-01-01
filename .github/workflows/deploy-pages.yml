@@ -1,0 +1,101 @@
+name: Publish Gravity Maze website
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare and validate website
+        run: |
+          python3 - <<'PY'
+          import pathlib, zipfile, re, stat
+          from urllib.parse import urlsplit, unquote
+          from html.parser import HTMLParser
+          base = '/gravity-maze-site'
+          origin = 'https://mert3rs.github.io'
+          out = pathlib.Path('site')
+          out.mkdir(exist_ok=True)
+          archive = next(pathlib.Path('.').glob('gravity-maze-site-onizleme*.zip'))
+          with zipfile.ZipFile(archive) as z:
+              for info in z.infolist():
+                  p = pathlib.PurePosixPath(info.filename)
+                  assert not p.is_absolute() and '..' not in p.parts and not stat.S_ISLNK(info.external_attr >> 16)
+                  assert not any(x.lower() in {'.git','.env','node_modules','credentials','secrets'} for x in p.parts)
+                  assert not re.search(r'\.(pem|key|p12|pfx)$', info.filename,re.I)
+              z.extractall(out)
+          assert (out/'index.html').is_file()
+          (out/'.nojekyll').touch()
+          def prefix(p):
+              if p == base or p.startswith(base+'/'): return p
+              return base + (p if p.startswith('/') else '/'+p)
+          def absolute(v):
+              u=urlsplit(v)
+              return origin+prefix(u.path or '/')+('?' + u.query if u.query else '')+('#'+u.fragment if u.fragment else '')
+          def metadata(m):
+              tag=m[0]
+              if re.search(r'rel=["\'](?:canonical|alternate)["\']',tag,re.I):
+                  return re.sub(r'(href=["\'])(https?://[^"\']+|/[^"\']*)',lambda x:x[1]+absolute(x[2]),tag,flags=re.I)
+              if re.search(r'(?:property|name)=["\'](?:og:url|og:image|twitter:image)["\']',tag,re.I):
+                  return re.sub(r'(content=["\'])(https?://[^"\']+|/[^"\']*)',lambda x:x[1]+absolute(x[2]),tag,flags=re.I)
+              return tag
+          for p in out.rglob('*'):
+              if not p.is_file(): continue
+              if p.suffix=='.html':
+                  s=p.read_text(encoding='utf-8')
+                  s=re.sub(r'((?:href|src|poster|action|data-src|data-poster)\s*=\s*["\'])(/(?!/)[^"\']*)',lambda m:m[1]+prefix(m[2]),s,flags=re.I)
+                  s=re.sub(r'<(?:link|meta)\b[^>]*>',metadata,s,flags=re.I)
+                  p.write_text(s,encoding='utf-8')
+              elif p.suffix in ('.css','.js'):
+                  s=p.read_text(encoding='utf-8')
+                  s=re.sub(r'(url\(["\']?)(/(?!/)[^)"\']+)',lambda m:m[1]+prefix(m[2]),s)
+                  s=re.sub(r'(["\'])(/(?:_astro|media|en|privacy|support)(?:/[^"\']*)?)(?=["\'])',lambda m:m[1]+prefix(m[2]),s)
+                  p.write_text(s,encoding='utf-8')
+              elif p.suffix=='.xml':
+                  s=p.read_text(encoding='utf-8')
+                  s=re.sub(r'(<loc>)(https?://[^<]+)',lambda m:m[1]+absolute(m[2]),s)
+                  p.write_text(s,encoding='utf-8')
+          robots=out/'robots.txt'
+          if robots.exists():
+              s=robots.read_text(encoding='utf-8')
+              robots.write_text(re.sub(r'(?im)^Sitemap:\s*(https?://\S+)',lambda m:'Sitemap: '+absolute(m[1]),s),encoding='utf-8')
+          class Links(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.urls=[]
+              def handle_starttag(self,tag,attrs):
+                  self.urls.extend(v for k,v in attrs if k in ('href','src','poster') and v)
+          missing=set()
+          pages=list(out.rglob('*.html'))
+          for page in pages:
+              parser=Links(); parser.feed(page.read_text(encoding='utf-8'))
+              for v in parser.urls:
+                  path=unquote(urlsplit(v).path)
+                  if path.startswith(base+'/'):
+                      dest=out/path[len(base)+1:]
+                      if not (dest.is_file() or (dest/'index.html').is_file()):
+                          missing.add((str(page.relative_to(out)),path))
+          for item in sorted(missing): print('Broken local reference:',*item)
+          assert not missing, 'Broken local website links'
+          print('Validated HTML pages:',len(pages))
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
