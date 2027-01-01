@@ -51,6 +51,7 @@ jobs:
               if p.suffix=='.html':
                   s=p.read_text(encoding='utf-8')
                   s=re.sub(r'((?:href|src|poster|action|data-src|data-poster)\s*=\s*["\'])(/(?!/)[^"\']*)',lambda m:m[1]+prefix(m[2]),s,flags=re.I)
+                  s=re.sub(r'(?<!/gravity-maze-site)/media/',base+'/media/',s)
                   s=re.sub(r'<(?:link|meta)\b[^>]*>',metadata,s,flags=re.I)
                   p.write_text(s,encoding='utf-8')
               elif p.suffix in ('.css','.js'):
@@ -71,6 +72,9 @@ jobs:
                   super().__init__(); self.urls=[]
               def handle_starttag(self,tag,attrs):
                   self.urls.extend(v for k,v in attrs if k in ('href','src','poster') and v)
+                  for k,v in attrs:
+                      if k in ('srcset','data-srcset') and v:
+                          self.urls.extend(item.strip().split()[0] for item in v.split(',') if item.strip())
           missing=set()
           pages=list(out.rglob('*.html'))
           for page in pages:
