@@ -1,0 +1,31 @@
+name: Inspect website package
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect archive without executing code
+        run: |
+          python3 - <<'PY'
+          import pathlib, zipfile, re, stat
+          archive = next(pathlib.Path('.').glob('gravity-maze-site-onizleme*.zip'))
+          with zipfile.ZipFile(archive) as z:
+              for i in z.infolist():
+                  p = pathlib.PurePosixPath(i.filename)
+                  if p.is_absolute() or '..' in p.parts or stat.S_ISLNK(i.external_attr >> 16):
+                      raise SystemExit('Unsafe archive entry')
+                  print(i.filename, i.file_size)
+                  if any(x.lower() in {'.git', '.env', 'node_modules', 'credentials', 'secrets'} for x in p.parts) or re.search(r'\.(pem|key|p12|pfx)$', i.filename, re.I):
+                      raise SystemExit('Private or unexpected file detected')
+                  if not i.is_dir() and i.file_size > 100000000:
+                      raise SystemExit('Unexpected file size')
+              print('HTML pages:', [n for n in z.namelist() if n.endswith('.html')])
+              assert any(n.endswith('index.html') for n in z.namelist()), 'No built index page'
+              assert z.testzip() is None
+          PY
